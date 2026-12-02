@@ -1,0 +1,1 @@
+package com.example.mcx.domain; public enum SignalState { PRE_MOMENTUM, CONFIRMED, EXIT }
