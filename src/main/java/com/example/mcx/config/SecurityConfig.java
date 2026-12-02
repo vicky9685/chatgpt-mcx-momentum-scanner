@@ -1,0 +1,1 @@
+package com.example.mcx.config; import org.springframework.context.annotation.Configuration; /** TradingView JSON secret is authenticated in the webhook controller. */ @Configuration public class SecurityConfig {}
