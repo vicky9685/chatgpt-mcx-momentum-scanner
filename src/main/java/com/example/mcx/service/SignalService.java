@@ -1,0 +1,7 @@
+package com.example.mcx.service;
+import com.example.mcx.api.TradingViewAlert; import com.example.mcx.domain.*; import com.example.mcx.notify.NotificationService; import org.springframework.stereotype.Service; import org.springframework.transaction.annotation.Transactional; import java.nio.charset.StandardCharsets; import java.security.MessageDigest; import java.util.HexFormat;
+@Service public class SignalService {
+private final SignalEventRepository repo; private final NotificationService notify; public SignalService(SignalEventRepository r,NotificationService n){repo=r;notify=n;}
+@Transactional public SignalEvent accept(TradingViewAlert a){String raw=String.join("|",a.tickerid()==null?a.symbol():a.tickerid(),a.timeframe(),a.state().name(),a.direction().toUpperCase(),String.valueOf(a.bar_time()),a.price().toPlainString());String key=HexFormat.of().formatHex(hash(raw));var old=repo.findByDedupeKey(key);if(old.isPresent())return old.get();SignalEvent e=repo.saveAndFlush(new SignalEvent(key,a.symbol(),a.direction().toUpperCase(),a.state(),a.confidence()==null?0:a.confidence(),a.price(),a.atr(),a.reason(),a.candle_3m_pattern()));notify.send(e);return e;}
+private static byte[] hash(String s){try{return MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));}catch(Exception e){throw new IllegalStateException(e);}}
+}
