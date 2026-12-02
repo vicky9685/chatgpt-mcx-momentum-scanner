@@ -1,0 +1,6 @@
+package com.example.mcx.api;
+import com.example.mcx.domain.SignalState; import jakarta.validation.constraints.*; import java.math.BigDecimal;
+public record TradingViewAlert(@NotBlank String secret,@NotBlank String source,@NotBlank String symbol,String tickerid,@NotBlank String timeframe,@NotNull SignalState state,@NotBlank String direction,@Min(0) @Max(100) Integer confidence,@NotNull @DecimalMin("0.0") BigDecimal price,@DecimalMin("0.0") BigDecimal atr,BigDecimal rsi,BigDecimal adx,BigDecimal relative_volume,Long bar_time,String reason,String candle_3m_pattern,BigDecimal candle_3m_rvol,Long candle_3m_close_time,String call_symbol,BigDecimal call_premium,BigDecimal call_rvol,BigDecimal call_premium_change_pct,String call_writer_bias,String put_symbol,BigDecimal put_premium,BigDecimal put_rvol,BigDecimal put_premium_change_pct,String put_writer_bias,String oi_confirmation) {
+@AssertTrue(message="direction must be BUY or SELL") public boolean isDirectionValid(){return direction!=null&&(direction.equalsIgnoreCase("BUY")||direction.equalsIgnoreCase("SELL"));}
+@AssertTrue(message="timeframe must be 10") public boolean isTimeframeValid(){return timeframe!=null&&timeframe.equals("10");}
+}
