@@ -1,0 +1,6 @@
+package com.example.mcx.api;
+import com.example.mcx.domain.SignalState; import org.junit.jupiter.api.Test; import jakarta.validation.Validation; import static org.junit.jupiter.api.Assertions.*; import java.math.BigDecimal;
+class TradingViewAlertValidationTest {
+@Test void acceptsExpected10mBuyAlert(){var v=Validation.buildDefaultValidatorFactory().getValidator();var a=new TradingViewAlert("secret","TRADINGVIEW","SILVERMIC","MCX:SILVERMIC","10",SignalState.CONFIRMED,"BUY",82,new BigDecimal("90000"),new BigDecimal("100"),new BigDecimal("62"),new BigDecimal("24"),new BigDecimal("1.8"),123L,"breakout","BULL_ENGULFING",new BigDecimal("1.5"),120L,null,null,null,null,null,null,null,null,null,null,null);assertTrue(v.validate(a).isEmpty());}
+@Test void rejectsWrongTimeframe(){var v=Validation.buildDefaultValidatorFactory().getValidator();var a=new TradingViewAlert("secret","TRADINGVIEW","GOLD","MCX:GOLD","5",SignalState.CONFIRMED,"BUY",80,BigDecimal.ONE,null,null,null,null,1L,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null);assertFalse(v.validate(a).isEmpty());}
+}
