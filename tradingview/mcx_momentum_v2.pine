@@ -128,10 +128,10 @@ validTimeframe = timeframe.isminutes and timeframe.multiplier == 10
 if barstate.isconfirmed and validTimeframe and not na(atr) and not na(vwapValue) and not na(priorHigh) and not na(priorLow) and not na(threeCloseTime)
     if activeSide == 0
         if bullScore >= preThreshold and bullScore < confirmThreshold and lastPreSide != 1
-            alert(makePayload("PRE-MOMENTUM", "BUY", bullScore, "Bullish 10m setup building; waiting for breakout and 3m confirmation"), alert.freq_once_per_bar_close)
+            alert(makePayload("PRE_MOMENTUM", "BUY", bullScore, "Bullish 10m setup building; waiting for breakout and 3m confirmation"), alert.freq_once_per_bar_close)
             lastPreSide := 1
         else if bearScore >= preThreshold and bearScore < confirmThreshold and lastPreSide != -1
-            alert(makePayload("PRE-MOMENTUM", "SELL", bearScore, "Bearish 10m setup building; waiting for breakdown and 3m confirmation"), alert.freq_once_per_bar_close)
+            alert(makePayload("PRE_MOMENTUM", "SELL", bearScore, "Bearish 10m setup building; waiting for breakdown and 3m confirmation"), alert.freq_once_per_bar_close)
             lastPreSide := -1
         else if bullScore < preThreshold and bearScore < preThreshold
             lastPreSide := 0
