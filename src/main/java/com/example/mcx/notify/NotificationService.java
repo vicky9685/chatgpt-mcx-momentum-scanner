@@ -1,0 +1,10 @@
+package com.example.mcx.notify;
+import com.example.mcx.domain.SignalEvent; import org.slf4j.*; import org.springframework.beans.factory.annotation.Value; import org.springframework.scheduling.annotation.Async; import org.springframework.stereotype.Service; import org.springframework.web.client.RestClient; import java.util.Map;
+@Service public class NotificationService {
+private static final Logger log=LoggerFactory.getLogger(NotificationService.class); private final RestClient http=RestClient.create();
+@Value("${notifications.telegram.bot-token:}") private String tgToken; @Value("${notifications.telegram.chat-id:}") private String tgChat;
+@Value("${notifications.whatsapp.phone-number-id:}") private String waId; @Value("${notifications.whatsapp.access-token:}") private String waToken; @Value("${notifications.whatsapp.to:}") private String waTo; @Value("${notifications.whatsapp.api-version:v21.0}") private String waVersion;
+@Async public void send(SignalEvent e){String msg="MCX "+e.getState()+" | "+e.getSymbol()+" | "+e.getDirection()+" | Score "+e.getConfidence()+" | Price "+e.getPrice()+" | "+(e.getReason()==null?"":e.getReason())+"\nPaper-trading only. Option writer labels are proxies, not confirmed positions.";
+if(!tgToken.isBlank()&&!tgChat.isBlank())try{http.post().uri("https://api.telegram.org/bot"+tgToken+"/sendMessage").body(Map.of("chat_id",tgChat,"text",msg)).retrieve().toBodilessEntity();}catch(Exception x){log.warn("Telegram notification failed: {}",x.getMessage());}
+if(!waId.isBlank()&&!waToken.isBlank()&&!waTo.isBlank())try{http.post().uri("https://graph.facebook.com/"+waVersion+"/"+waId+"/messages").header("Authorization","Bearer "+waToken).body(Map.of("messaging_product","whatsapp","to",waTo,"type","text","text",Map.of("body",msg))).retrieve().toBodilessEntity();}catch(Exception x){log.warn("WhatsApp notification failed: {}",x.getMessage());}
+}}
