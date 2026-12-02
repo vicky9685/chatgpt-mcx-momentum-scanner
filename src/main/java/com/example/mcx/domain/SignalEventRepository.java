@@ -1,0 +1,1 @@
+package com.example.mcx.domain; import org.springframework.data.jpa.repository.JpaRepository; import java.util.Optional; public interface SignalEventRepository extends JpaRepository<SignalEvent,Long>{Optional<SignalEvent> findByDedupeKey(String key);}
