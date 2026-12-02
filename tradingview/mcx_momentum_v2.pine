@@ -1,0 +1,194 @@
+//@version=6
+strategy("MCX Momentum Monitor v2.0 (10m + confirmed 3m + options flow)", overlay=true, pyramiding=0,
+     initial_capital=100000, commission_type=strategy.commission.percent,
+     commission_value=0.05, slippage=2, process_orders_on_close=true)
+
+// Apply to one MCX underlying chart at a time, on a 10-minute timeframe.
+// Create one TradingView alert per underlying: Any alert() function call.
+// The 3-minute confirmation uses the last fully closed 3m candle to avoid repainting.
+// Option symbols are manually selected exact CE/PE contracts for the active expiry/strike.
+
+fastLen = input.int(20, "Fast EMA", minval=2)
+slowLen = input.int(50, "Slow EMA", minval=5)
+rsiLen = input.int(14, "RSI length", minval=2)
+atrLen = input.int(14, "ATR length", minval=2)
+volLen = input.int(20, "Underlying relative volume lookback", minval=5)
+breakoutLen = input.int(20, "Breakout lookback", minval=5)
+minRvol = input.float(1.30, "Minimum 10m relative volume", minval=0.5, step=0.05)
+minAdx = input.float(18.0, "Minimum ADX for confirmation", minval=5, step=0.5)
+preThreshold = input.int(50, "Pre-momentum score", minval=1, maxval=100)
+confirmThreshold = input.int(75, "Confirmed score", minval=1, maxval=100)
+stopAtr = input.float(1.5, "Initial/trailing stop ATR", minval=0.5, step=0.1)
+targetAtr = input.float(2.5, "Target ATR", minval=0.5, step=0.1)
+min3mRvol = input.float(1.10, "Minimum 3m relative volume", minval=0.5, step=0.05)
+minOptionRvol = input.float(1.20, "Minimum option relative volume", minval=0.5, step=0.05)
+minPremiumDropPct = input.float(0.20, "Minimum option premium drop % for writer candidate", minval=0.01, step=0.05)
+webhookSecret = input.string("CHANGE_ME", "Webhook secret (match Render env)")
+
+// Select exact MCX option contracts from TradingView Symbol Search > MCX > Options.
+// Update these inputs whenever expiry/strike changes. Leave blank to disable that side.
+callSymbol = input.string("", "CE contract symbol (exact TradingView ticker)")
+putSymbol  = input.string("", "PE contract symbol (exact TradingView ticker)")
+
+emaFast = ta.ema(close, fastLen)
+emaSlow = ta.ema(close, slowLen)
+rsi = ta.rsi(close, rsiLen)
+atr = ta.atr(atrLen)
+vwapValue = ta.vwap(hlc3)
+[macdLine, macdSignal, macdHist] = ta.macd(close, 12, 26, 9)
+[plusDI, minusDI, adx] = ta.dmi(14, 14)
+volAverage = ta.sma(volume, volLen)
+rvol = volAverage > 0 ? volume / volAverage : 0.0
+priorHigh = ta.highest(high, breakoutLen)[1]
+priorLow = ta.lowest(low, breakoutLen)[1]
+
+bullTrend = emaFast > emaSlow and close > emaFast and close > vwapValue
+bearTrend = emaFast < emaSlow and close < emaFast and close < vwapValue
+bullBreak = close > priorHigh
+bearBreak = close < priorLow
+
+bullScore = (bullTrend ? 20 : 0) + (close > vwapValue ? 10 : 0) +
+     (rsi >= 55 and rsi <= 75 ? 10 : 0) + (macdHist > 0 ? 10 : 0) +
+     (adx >= minAdx and plusDI > minusDI ? 10 : 0) + (rvol >= minRvol ? 15 : 0) +
+     (bullBreak ? 15 : 0) + (close > open and (close - open) > atr * 0.15 ? 10 : 0)
+
+bearScore = (bearTrend ? 20 : 0) + (close < vwapValue ? 10 : 0) +
+     (rsi <= 45 and rsi >= 25 ? 10 : 0) + (macdHist < 0 ? 10 : 0) +
+     (adx >= minAdx and minusDI > plusDI ? 10 : 0) + (rvol >= minRvol ? 15 : 0) +
+     (bearBreak ? 15 : 0) + (close < open and (open - close) > atr * 0.15 ? 10 : 0)
+
+// Last fully closed 3-minute candle; offsets + lookahead_on avoid using the forming candle.
+threeMinuteFeatures() =>
+    float rng = math.max(high[1] - low[1], syminfo.mintick)
+    float body = math.abs(close[1] - open[1])
+    float upperWick = high[1] - math.max(open[1], close[1])
+    float lowerWick = math.min(open[1], close[1]) - low[1]
+    float avgVol = ta.sma(volume, 20)[1]
+    float threeRvol = avgVol > 0 ? volume[1] / avgVol : 0.0
+    bool bullEngulf = close[1] > open[1] and close[2] < open[2] and close[1] >= open[2] and open[1] <= close[2]
+    bool bearEngulf = close[1] < open[1] and close[2] > open[2] and open[1] >= open[2] and close[1] <= open[2]
+    bool bullHammer = close[1] > open[1] and lowerWick >= body * 1.8 and upperWick <= body * 0.8 and close[1] >= low[1] + rng * 0.60
+    bool bearStar = close[1] < open[1] and upperWick >= body * 1.8 and lowerWick <= body * 0.8 and close[1] <= low[1] + rng * 0.40
+    bool bullImpulse = close[1] > open[1] and body / rng >= 0.60 and close[1] >= low[1] + rng * 0.75
+    bool bearImpulse = close[1] < open[1] and body / rng >= 0.60 and close[1] <= low[1] + rng * 0.25
+    bool bullPattern = bullEngulf or bullHammer or bullImpulse
+    bool bearPattern = bearEngulf or bearStar or bearImpulse
+    [open[1], high[1], low[1], close[1], threeRvol, time_close[1], bullPattern, bearPattern, bullEngulf, bearEngulf]
+
+[threeOpen, threeHigh, threeLow, threeClose, threeRvol, threeCloseTime, threeBullPattern, threeBearPattern, threeBullEngulf, threeBearEngulf] =
+     request.security(syminfo.tickerid, "3", threeMinuteFeatures(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+
+threeBullConfirm = threeBullPattern and threeRvol >= min3mRvol
+threeBearConfirm = threeBearPattern and threeRvol >= min3mRvol
+
+// Option premium/volume are proxies only; they cannot prove writer identity.
+callPremium = str.length(callSymbol) > 0 ? request.security(callSymbol, timeframe.period, close, ignore_invalid_symbol=true) : na
+callVolume = str.length(callSymbol) > 0 ? request.security(callSymbol, timeframe.period, volume, ignore_invalid_symbol=true) : na
+callVolAvg = str.length(callSymbol) > 0 ? request.security(callSymbol, timeframe.period, ta.sma(volume, 20), ignore_invalid_symbol=true) : na
+callRvol = not na(callVolAvg) and callVolAvg > 0 ? callVolume / callVolAvg : na
+callPremiumChange = not na(callPremium[1]) and callPremium[1] > 0 ? (callPremium - callPremium[1]) / callPremium[1] * 100 : na
+callWriterCandidate = not na(callRvol) and not na(callPremiumChange) and callPremiumChange <= -minPremiumDropPct and callRvol >= minOptionRvol
+
+putPremium = str.length(putSymbol) > 0 ? request.security(putSymbol, timeframe.period, close, ignore_invalid_symbol=true) : na
+putVolume = str.length(putSymbol) > 0 ? request.security(putSymbol, timeframe.period, volume, ignore_invalid_symbol=true) : na
+putVolAvg = str.length(putSymbol) > 0 ? request.security(putSymbol, timeframe.period, ta.sma(volume, 20), ignore_invalid_symbol=true) : na
+putRvol = not na(putVolAvg) and putVolAvg > 0 ? putVolume / putVolAvg : na
+putPremiumChange = not na(putPremium[1]) and putPremium[1] > 0 ? (putPremium - putPremium[1]) / putPremium[1] * 100 : na
+putWriterCandidate = not na(putRvol) and not na(putPremiumChange) and putPremiumChange <= -minPremiumDropPct and putRvol >= minOptionRvol
+
+callWriterBias = callWriterCandidate and (close < emaFast or threeBearConfirm) ? "POSSIBLE_CE_WRITING_PROXY" : "NO_CE_WRITING_CONFIRMATION"
+putWriterBias = putWriterCandidate and (close > emaFast or threeBullConfirm) ? "POSSIBLE_PE_WRITING_PROXY" : "NO_PE_WRITING_CONFIRMATION"
+
+buySetup = bullScore >= confirmThreshold and bullBreak and adx >= minAdx and rvol >= minRvol and threeBullConfirm
+sellSetup = bearScore >= confirmThreshold and bearBreak and adx >= minAdx and rvol >= minRvol and threeBearConfirm
+
+var int activeSide = 0
+var float trailingStop = na
+var float activeTarget = na
+var int lastPreSide = 0
+
+jsonNum(float value) => na(value) ? "null" : str.tostring(value, "#.####")
+
+makePayload(string state, string side, int score, string reason) =>
+    "{\"secret\":\"" + webhookSecret + "\",\"source\":\"TRADINGVIEW\",\"symbol\":\"" + syminfo.ticker +
+     "\",\"tickerid\":\"" + syminfo.tickerid + "\",\"timeframe\":\"" + timeframe.period +
+     "\",\"state\":\"" + state + "\",\"direction\":\"" + side + "\",\"confidence\":" + str.tostring(score) +
+     ",\"price\":" + str.tostring(close, format.mintick) + ",\"atr\":" + str.tostring(atr, format.mintick) +
+     ",\"rsi\":" + str.tostring(rsi, "#.##") + ",\"adx\":" + str.tostring(adx, "#.##") +
+     ",\"relative_volume\":" + str.tostring(rvol, "#.##") + ",\"bar_time\":" + str.tostring(time_close) +
+     ",\"reason\":\"" + reason + "\",\"candle_3m_pattern\":\"" + (threeBullEngulf ? "BULL_ENGULFING" : threeBearEngulf ? "BEAR_ENGULFING" : threeBullConfirm ? "BULL_IMPULSE_OR_HAMMER" : threeBearConfirm ? "BEAR_IMPULSE_OR_STAR" : "NONE") +
+     "\",\"candle_3m_rvol\":" + jsonNum(threeRvol) + ",\"candle_3m_close_time\":" + str.tostring(threeCloseTime) +
+     ",\"call_symbol\":\"" + callSymbol + "\",\"call_premium\":" + jsonNum(callPremium) + ",\"call_rvol\":" + jsonNum(callRvol) +
+     ",\"call_premium_change_pct\":" + jsonNum(callPremiumChange) + ",\"call_writer_bias\":\"" + callWriterBias +
+     "\",\"put_symbol\":\"" + putSymbol + "\",\"put_premium\":" + jsonNum(putPremium) + ",\"put_rvol\":" + jsonNum(putRvol) +
+     ",\"put_premium_change_pct\":" + jsonNum(putPremiumChange) + ",\"put_writer_bias\":\"" + putWriterBias +
+     "\",\"oi_confirmation\":\"UNAVAILABLE_INTRADAY_FOR_MCX_ON_TRADINGVIEW\"}"
+
+validTimeframe = timeframe.isminutes and timeframe.multiplier == 10
+if barstate.isconfirmed and validTimeframe and not na(atr) and not na(vwapValue) and not na(priorHigh) and not na(priorLow) and not na(threeCloseTime)
+    if activeSide == 0
+        if bullScore >= preThreshold and bullScore < confirmThreshold and lastPreSide != 1
+            alert(makePayload("PRE-MOMENTUM", "BUY", bullScore, "Bullish 10m setup building; waiting for breakout and 3m confirmation"), alert.freq_once_per_bar_close)
+            lastPreSide := 1
+        else if bearScore >= preThreshold and bearScore < confirmThreshold and lastPreSide != -1
+            alert(makePayload("PRE-MOMENTUM", "SELL", bearScore, "Bearish 10m setup building; waiting for breakdown and 3m confirmation"), alert.freq_once_per_bar_close)
+            lastPreSide := -1
+        else if bullScore < preThreshold and bearScore < preThreshold
+            lastPreSide := 0
+        if buySetup
+            activeSide := 1
+            trailingStop := close - atr * stopAtr
+            activeTarget := close + atr * targetAtr
+            strategy.entry("LONG", strategy.long, comment="CONFIRMED BUY + 3m")
+            strategy.exit("LONG-RISK", "LONG", stop=trailingStop, limit=activeTarget)
+            alert(makePayload("CONFIRMED", "BUY", bullScore, "10m breakout + ADX + RVOL + closed 3m bullish candle pattern"), alert.freq_once_per_bar_close)
+            lastPreSide := 0
+        else if sellSetup
+            activeSide := -1
+            trailingStop := close + atr * stopAtr
+            activeTarget := close - atr * targetAtr
+            strategy.entry("SHORT", strategy.short, comment="CONFIRMED SELL + 3m")
+            strategy.exit("SHORT-RISK", "SHORT", stop=trailingStop, limit=activeTarget)
+            alert(makePayload("CONFIRMED", "SELL", bearScore, "10m breakdown + ADX + RVOL + closed 3m bearish candle pattern"), alert.freq_once_per_bar_close)
+            lastPreSide := 0
+    else if activeSide == 1
+        if strategy.position_size == 0
+            alert(makePayload("EXIT", "BUY", bullScore, "Position closed by broker-emulator stop/target"), alert.freq_once_per_bar_close)
+            activeSide := 0
+            trailingStop := na
+            activeTarget := na
+        else
+            trailingStop := math.max(trailingStop, close - atr * stopAtr)
+            strategy.exit("LONG-RISK", "LONG", stop=trailingStop, limit=activeTarget)
+            if close < emaFast or close < trailingStop or sellSetup or threeBearConfirm
+                alert(makePayload("EXIT", "BUY", bullScore, "Long invalidation: EMA20/trailing stop/opposite setup/3m bearish candle"), alert.freq_once_per_bar_close)
+                strategy.close("LONG", comment="EXIT LONG")
+                activeSide := 0
+                trailingStop := na
+                activeTarget := na
+    else if activeSide == -1
+        if strategy.position_size == 0
+            alert(makePayload("EXIT", "SELL", bearScore, "Position closed by broker-emulator stop/target"), alert.freq_once_per_bar_close)
+            activeSide := 0
+            trailingStop := na
+            activeTarget := na
+        else
+            trailingStop := math.min(trailingStop, close + atr * stopAtr)
+            strategy.exit("SHORT-RISK", "SHORT", stop=trailingStop, limit=activeTarget)
+            if close > emaFast or close > trailingStop or buySetup or threeBullConfirm
+                alert(makePayload("EXIT", "SELL", bearScore, "Short invalidation: EMA20/trailing stop/opposite setup/3m bullish candle"), alert.freq_once_per_bar_close)
+                strategy.close("SHORT", comment="EXIT SHORT")
+                activeSide := 0
+                trailingStop := na
+                activeTarget := na
+
+plot(emaFast, "EMA 20", color=color.orange)
+plot(emaSlow, "EMA 50", color=color.blue)
+plot(vwapValue, "VWAP", color=color.purple)
+plot(activeSide == 1 ? trailingStop : na, "Long trailing stop", color=color.red, style=plot.style_linebr)
+plot(activeSide == -1 ? trailingStop : na, "Short trailing stop", color=color.red, style=plot.style_linebr)
+plotshape(buySetup, title="BUY setup + 3m", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny)
+plotshape(sellSetup, title="SELL setup + 3m", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny)
+
+if barstate.islast and not validTimeframe
+    label.new(bar_index, high, "Set chart timeframe to 10 minutes", style=label.style_label_down, color=color.orange)
